@@ -75,6 +75,10 @@ static ImuDriver g_imu;                        // IMU 驱动（自动检测 MPU6
 static MadgwickImu g_ahrs_madgwick;            // Madgwick 姿态解算器
 static MahonyImu g_ahrs_mahony;                // Mahony 姿态解算器
 static uint32_t g_stationary_start_ms = 0;     // 静止开始时间（用于自动水平校准）
+// 【v1.3.3 新增】解锁瞬间重做陀螺校准会阻塞控制循环数百毫秒，紧随其后的那一帧
+// dt 必然远超 kDtMaxSec（20ms），若按故障处理会立刻 disarm——刚解锁就上锁。
+// 用这个计数豁免校准后的头两帧：这两帧不跑控制、只发遥测，等 dt 恢复正常再继续。
+static uint8_t g_dt_skip_frames = 0;
 
 float g_roll_deg = 0.0f, g_pitch_deg = 0.0f, g_yaw_deg = 0.0f;  // 当前姿态（度）
 static bool g_comp_init = false;       // 互补滤波是否已初始化
@@ -297,6 +301,17 @@ static void controlStep(float dt) {
   }
 
   // 时间有效性检查
+  // 【v1.3.3】解锁瞬间陀螺校准会阻塞控制循环约 1 秒（500 采样×2ms），
+  // 校准结束后 loop() 恢复，第一帧算出的 dt 会远超 kDtMaxSec。
+  // 这不是调度异常，而是校准造成的正常停顿——必须先跳过这一帧的 dt 判定，
+  // 否则会在解锁后立即误触发 DT_LIMIT 故障保护、把刚解锁的飞机又锁上。
+  // 每豁免一帧计数减一，g_dt_skip_frames 在解锁块里设为 1。
+  if (g_dt_skip_frames > 0) {
+    g_dt_skip_frames--;
+    sendTelemetry(dt, rc, cmd_age_ms, cfg);   // 仍发遥测，便于日志观察
+    return;
+  }
+
   if (dt <= 0.0f || dt > kDtMaxSec) {
     disarmNow(FS_DT_LIMIT);  
     g_led_mode = LED_FAILSAFE;
@@ -503,6 +518,41 @@ static void controlStep(float dt) {
     g_level_yaw_offset_deg   = yaw_raw;
     // 立即把本帧姿态归零，使后续 PID 从"水平"出发，不留残余纠偏量
     g_roll_deg = 0.0f; g_pitch_deg = 0.0f; g_yaw_deg = 0.0f;
+
+    // ====================================================================
+    // 【v1.3.3 核心修复】解锁瞬间重做陀螺零偏校准 —— 根治起飞侧翻
+    // --------------------------------------------------------------------
+    // 为什么要重做（2026-12-05 WiFi 遥测实证，takeoff_log2）：
+    //   开机时 setup() 调过一次 calibrateGyro(500,2)，但那一刻飞机常被拿在
+    //   手里、放在斜面上或未完全静止，校出来的零偏是错的。实测证据：
+    //     - 开机静置 32 秒，yaw 从 +16.8° 自己漂到 -55.8°（约 -2.9°/s）；
+    //     - 用户手动点一次「陀螺仪校准」后，yaw 漂移立刻变成 0.00°/s。
+    //   残留的 Z 轴零偏在飞行时灌进 yaw 角速度环：玩家根本没打 yaw 杆
+    //   (yaw_rate_sp=0)，飞控却看到 s.gz_dps≈-3°/s 的"虚假转动"，于是
+    //   yaw 环持续输出纠偏力矩 → 四电机按对角两组(M0+M2 / M1+M3)交替顶满
+    //   到 1.0 → 飞机被这个错误的偏航力矩带歪 → roll 发散 → 倾斜保护上锁
+    //   → 表现为"一离地就侧翻"。日志里 A/B 对角组交替顶满、yaw 漂到 -11°
+    //   就是这条链路的直接物证。
+    //
+    // 为什么放在解锁瞬间：
+    //   和上面的水平归零同一个道理——能成功解锁的前提就是飞机放稳、油门低、
+    //   摇杆居中并保持了一段时间，此刻读到的陀螺静态值就是真实零偏，校准最准。
+    //   这样彻底不依赖开机那次校准的质量，也不依赖用户手动去点校准按钮。
+    //
+    // 为什么清 PID 积分：
+    //   解锁前 yaw 环可能已因残留零偏累积了积分项，校准后零偏没了但积分还在，
+    //   会继续输出纠偏力矩。resetAllPid() 把三个环的积分/历史全部清零。
+    //
+    // 为什么刷新 g_rc.last_ms：
+    //   本次校准阻塞控制循环约 1 秒（500 采样×2ms），期间 WebSocket 回调不执行，
+    //   遥控时间戳不更新。若不刷新，下一帧 cmd_age≈1000ms 会超过默认超时
+    //   300ms，误触发 CMD_TIMEOUT 故障保护。校准结束立刻刷新为当前时间。
+    // ====================================================================
+    g_imu.calibrateGyro(500, 2);
+    resetAllPid();
+    g_rc.last_ms = millis();
+    // 校准阻塞会让恢复后的第一帧 dt 异常巨大，标记豁免一帧，防止误判 DT_LIMIT
+    g_dt_skip_frames = 1;
   }
 
   if (!g_armed) { g_led_mode = (rc.arm_request && !g_arm_inhibit) ? LED_ARMING : LED_DISARMED; sendTelemetry(dt, rc, cmd_age_ms, cfg); return; }
