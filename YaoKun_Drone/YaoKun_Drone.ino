@@ -388,6 +388,31 @@ static void controlStep(float dt) {
       g_ahrs_madgwick.setEulerDeg(use_roll, use_pitch, yaw_raw);
       g_ahrs_mahony.reset(); g_ahrs_mahony.setEulerDeg(use_roll, use_pitch, yaw_raw);
       g_comp_init=true; g_comp_roll_deg=use_roll; g_comp_pitch_deg=use_pitch; g_comp_yaw_deg=yaw_raw;
+
+      // ====================================================================
+      // 【上电/静止自动水平校准 —— 免手动、免 NVS，刷机放稳即可飞】
+      // --------------------------------------------------------------------
+      // 为什么加在这里：
+      //   飞机静置、未解锁满 kRelevelHoldMs(400ms) 后，加速度计读到的是真实
+      //   重力方向，上面已把 use_roll/use_pitch 覆盖成"当前摆放平面的真实倾角"。
+      //   把此刻倾角写入水平零偏，就能使 g_roll_deg = use_roll - offset = 0，
+      //   即把"当前摆放姿态"定义为水平。效果与人工点「水平校准」按钮完全一致
+      //   （人工校准存的就是当时 use_roll，见下方 CAL_REQ_LEVEL 分支），
+      //   只是这里自动完成 —— 整片擦除清掉 NVS 后无需任何手动操作。
+      //
+      // 为什么不写 NVS：
+      //   本分支每 10ms 执行一次，写 Flash 会磨损；而且每次上电都会从重力方向
+      //   重新推导，根本不需要持久化。旧 NVS 里的 lvl_* 值已在 loadTunings()
+      //   中被弃用（见 storage.ino），避免"在别的平面标定的旧偏置"导致侧翻。
+      //
+      // 解锁后本分支不再执行（条件含 !g_armed）：
+      //   零偏被冻结在解锁前最后一次静止值，飞行中不会被改写，姿态环基准稳定。
+      // ====================================================================
+      g_level_roll_offset_deg  = use_roll;
+      g_level_pitch_offset_deg = use_pitch;
+      // 航向也以当前朝向归零：只影响显示/航向基准，不参与横滚俯仰稳定；
+      // 一并归零可避免旧 NVS 航向偏置在解锁瞬间造成机头跳变。
+      g_level_yaw_offset_deg   = yaw_raw;
     }
   }
 

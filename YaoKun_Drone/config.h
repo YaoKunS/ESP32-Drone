@@ -19,11 +19,14 @@
 // 因此每台机器固件里的 Built 字段都精确对应它真实的那一次编译。
 // ============================================================================
 #define FK_ID_NAME     "YaoKunS   耀坤S3自研飞控 / YaoKunDrone"  // 产品名（IDENTITY 首行）
-#define FK_ID_VERSION  "v1.3"                                     // 固件版本（发版时同步改！）
+#define FK_ID_VERSION  "v1.3.1"                                   // 固件版本（发版时同步改！）
                                                                    // v1.2（2026-11-07）：SPI IMU 片选更正为 GPIO42（PCB v2 实测）、
                                                                    //   IMU 方向按「总线+芯片指纹」自动适配（支持进口/国产 MPU6050、MPU6500）
                                                                    // v1.3（2026-11-17）：新增微辣火龙果 2.0 板型（PCB_HLG_V2，经典 ESP32）；
                                                                    //   单灯合成层；火龙果版专属品牌横幅。S3 版行为不变（仅版本号与板型行）。
+                                                                   // v1.3.1（2026-12-05）：🔴 上电自动水平校准——放稳即自动重建水平零偏，
+                                                                   //   不再依赖 NVS（整片擦除刷机后无需手动校准，根治起飞侧翻）；
+                                                                   //   并恢复默认板型为 S3（消除误编火龙果引脚隐患）。
 #define FK_ID_SOURCE   "Source  : 20260613"                       // 源码基线日期（对应 .ino 头部 @version）
 #define FK_ID_AUTHOR   "Author  : 耀坤 <espnow@163.com>"
 #define FK_ID_BILI     "BiliBili : 耀坤智联  https://space.bilibili.com/3707011699050767/"
@@ -89,6 +92,11 @@
     !defined(PCB_YaoKun_S3mini_B) && \
     !defined(PCB_YaoKun_S3mini_A) && \
     !defined(PCB_HLG_V2)
+    // 🔴 默认板型必须是 S3：这块工作区曾因编译火龙果版被临时改成 HLG_V2，
+    //   若忘记改回，Arduino IDE 直接点编译就会产出「火龙果引脚」的固件；
+    //   把它刷到 S3 板上会四轴引脚全错、起飞即翻。已发布 v1.2/v1.3 的默认
+    //   板型就是 S3（与仓库 HEAD 一致），这里恢复该值。火龙果版仍按上面的
+    //   说明用「取消 PCB_HLG_V2 注释」或 -DPCB_HLG_V2 显式指定，不受影响。
     #define PCB_YaoKun_LCKFB_ESP32S3   // 默认板型
 #endif
 

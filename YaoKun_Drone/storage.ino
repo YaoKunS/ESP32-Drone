@@ -104,10 +104,28 @@ void loadTunings() {
   g_config.torque_scale_slope = g_prefs.getFloat("tq_slope", g_config.torque_scale_slope);
   clampConfig(&g_config);
 
-  // 水平校准偏置
-  g_level_roll_offset_deg = g_prefs.getFloat("lvl_roll", g_level_roll_offset_deg);
-  g_level_pitch_offset_deg = g_prefs.getFloat("lvl_pitch", g_level_pitch_offset_deg);
-  g_level_yaw_offset_deg = g_prefs.getFloat("lvl_yaw", g_level_yaw_offset_deg);
+  // ------------------------------------------------------------------------
+  // 水平校准偏置：🔴 v1.3.1 起不再读取 NVS 里的旧值（刷机放稳即可飞）
+  // ------------------------------------------------------------------------
+  // 为什么弃用旧值：
+  //   旧逻辑把"人工水平校准时的倾角"存进 NVS，下次上电再读回来。但这有个致命
+  //   前提——每次起飞的摆放平面必须和校准时一样平。一旦：
+  //     ① 整片擦除刷机后 NVS 被清（偏置=0，飞机却摆在略斜的桌面/地面）；或
+  //     ② 在校准后换了摆放平面（地毯/斜坡/不平地面）；
+  //   读回的偏置就是错的，飞控从带误差的姿态起飞 → 起飞侧翻。这正是 11-12 与
+  //   本次侧翻的同一个根因。
+  //
+  // 新逻辑（与主文件 loop 内"静止自动水平校准"配合）：
+  //   上电一律从 0 起，飞机放稳 400ms 后由重力方向自动重建零偏（等价于每次
+  //   上电在当前摆放平面上自动做一次水平校准）。因此不依赖 NVS、不怕擦除、
+  //   不怕换平面 —— 刷完固件、放稳、起飞即可，无需任何手动校准操作。
+  //
+  // 兼容说明：saveTunings() 仍会把 lvl_* 写进 NVS（保留字段结构不破坏旧数据），
+  //   但 loadTunings() 不再使用它。人工「水平校准」按钮依然有效（它直接改内存
+  //   里的零偏变量并立即生效），只是不再需要。
+  g_level_roll_offset_deg  = 0.0f;
+  g_level_pitch_offset_deg = 0.0f;
+  g_level_yaw_offset_deg   = 0.0f;
 
   // 滤波器模式
   const uint32_t imu_filt = g_prefs.getUInt("imu_filt", (uint32_t)g_filter_mode);
