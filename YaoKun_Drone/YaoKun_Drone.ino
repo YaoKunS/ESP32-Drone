@@ -253,6 +253,46 @@ static void applyVoltageLed() {
 // ============================================================================
 // 核心控制循环（姿态解算、PID、混控）
 // ============================================================================
+
+/**
+ * @brief 【v1.3.5 新增】IMU 零偏校准后，用"干净"加速度计立即重对齐姿态解算器
+ * @param s          最新一帧 IMU 样本（必须在校准完成后重新 g_imu.read() 获得，
+ *                   这样 ax/ay/az 已经扣除了新零偏）
+ * @param out_roll   输出：干净重力倾角 roll（度）
+ * @param out_pitch  输出：干净重力倾角 pitch（度）
+ *
+ * 🔴 为什么必须存在（2026-12-05 takeoff_log4 实证的因果链）：
+ *   解锁瞬间校准加速度计零偏后，"重力方向"的估计立刻变了（原来歪 3.5°）。
+ *   但姿态解算器（Madgwick/Mahony）内部四元数还停留在旧基准上——若不重对齐，
+ *   姿态环这一帧仍会看到 3.5° 的假倾角并猛纠，等于白校准。此函数把三个姿态
+ *   滤波器全部对齐到新基准下的重力倾角，姿态环从"真水平"出发，不再猛纠。
+ *
+ * 为什么用 accelToRollPitchDeg 而不是信 AHRS：
+ *   校准后的第一帧，acc 直接给出真实重力投影，atan2 算倾角最可靠、无过渡过程；
+ *   AHRS 四元数需要若干帧才能收敛到新基准，直接对齐可跳过收敛期。
+ *
+ * 调用时机：①解锁上升沿（重校陀螺+acc 之后）；②手动「水平校准」按钮。
+ * 两个场景的共同前提：飞机静止（解锁前提保证 / 用户主动校准时要求放稳）。
+ */
+static void realignAhrsFromAccel(ImuSample &s, float *out_roll, float *out_pitch) {
+  float ar = 0.0f, ap = 0.0f;
+  accelToRollPitchDeg(s, &ar, &ap);            // 干净 acc → 真实重力倾角
+  // 保留当前航向（yaw 由陀螺积分而来，不受 acc 校准影响，不能跳变）
+  float r0 = 0, p0 = 0, y0 = 0;
+  g_ahrs_madgwick.getEulerDeg(&r0, &p0, &y0);
+  // 三个姿态源全部对齐到新基准（与上电静止分支的做法保持一致）
+  g_ahrs_madgwick.setEulerDeg(ar, ap, y0);
+  g_ahrs_mahony.reset();
+  g_ahrs_mahony.setEulerDeg(ar, ap, y0);
+  g_comp_init = true; g_comp_roll_deg = ar; g_comp_pitch_deg = ap; g_comp_yaw_deg = y0;
+  // 姿态输出同步刷新（水平偏置恒为 0，g_*_deg 即相对重力的真实倾角）
+  g_roll_deg  = ar - g_level_roll_offset_deg;
+  g_pitch_deg = ap - g_level_pitch_offset_deg;
+  g_yaw_deg   = y0 - g_level_yaw_offset_deg;
+  if (out_roll)  *out_roll  = ar;
+  if (out_pitch) *out_pitch = ap;
+}
+
 static void controlStep(float dt) {
   applyTuningsIfDirty();
   RuntimeConfig cfg;
@@ -434,16 +474,36 @@ static void controlStep(float dt) {
       setCalState(CAL_STATE_FAIL, 1500);
     }
     else if (cal_req == CAL_REQ_LEVEL) {
-      // 🔴 v1.3.4 更正：旧实现把当前姿态 use_roll/use_pitch 写成水平偏置，
-      //   若用户恰好在斜面上点「水平校准」，就会把斜姿态锁成"水平"，起飞后
-      //   持续飘移（与自动校准踩的是同一个坑）。
-      //   现在水平基准恒为真实重力方向，按钮语义改为"复位到重力水平基准"：
-      //   三个偏置一律清零，姿态环会把飞机自动纠平到重力水平，与摆放面无关。
-      //   保留 saveTunings()/三声蜂鸣/状态提示，UI 与操作习惯不变。
-      g_level_roll_offset_deg  = 0.0f;
-      g_level_pitch_offset_deg = 0.0f;
-      g_level_yaw_offset_deg   = 0.0f;
-      saveTunings();
+      // ==================================================================
+      // 🔴 v1.3.5 按钮语义再更正：「水平校准」= 在当前摆放面上重标 IMU 零偏
+      // ------------------------------------------------------------------
+      // 演变史（都写在注释里留痕）：
+      //   v1.3.3 及以前：把当前姿态写成水平偏置（offset=use_roll）。在真水平
+      //     面上点它 = 把 acc 零偏吸收进偏置，飞起来又平又稳——这就是 v1.2
+      //     能飞的机理；但用户不知道面平不平，斜面上点它就锁死斜姿态 → 飘。
+      //   v1.3.4：偏置一律清零（纯重力基准）。可 acc 零偏没人管，假倾角 3.5°
+      //     直接暴露 → 解锁猛纠 → 侧翻。
+      //   v1.3.5：零偏本身被校准（calibrateGyro 内顺带完成），偏置恒为 0。
+      //     本按钮改为重新执行一次完整的 IMU 零偏标定（陀螺+加速度计）——
+      //     在确认水平的面上点它，可修掉"解锁自动校准时摆放面略斜"的残余；
+      //     这正是 v1.2 手动校准能飞、且不飘的真正机理，只是现在校的是
+      //     零偏本身而不是往偏置里塞姿态角。
+      //   阻塞约 1 秒（500 采样×2ms），配套动作与解锁自动校准完全一致：
+      //   清 PID 积分、刷新遥控时间戳、豁免 dt 帧、重对齐姿态解算器。
+      //   校准后 use_roll/use_pitch 同步更新为干净重力倾角，下方 499 行的
+      //   g_roll_deg = use_roll - offset(0) 即为真实姿态，不会再被旧值覆盖。
+      // ==================================================================
+      motorsWriteAll(0, 0, 0, 0);
+      g_imu.calibrateGyro(500, 2);
+      resetAllPid();
+      g_rc.last_ms = millis();
+      g_dt_skip_frames = 1;
+      float ar = 0.0f, ap = 0.0f;
+      if (g_imu.read(&s)) {
+        realignAhrsFromAccel(s, &ar, &ap);
+        use_roll  = ar;   // 同步本帧姿态来源变量：499 行据此计算 g_roll_deg
+        use_pitch = ap;
+      }
       setCalState(CAL_STATE_LEVEL, 1500);
       buzzerPlay(BUZ_TRIPLE_BEEP);
     }
@@ -508,24 +568,26 @@ static void controlStep(float dt) {
   // ====================================================================
   if (g_armed && !was_armed) {
     // ====================================================================
-    // 【v1.3.3 核心修复】解锁瞬间重做陀螺零偏校准 —— 根治起飞侧翻
+    // 【v1.3.5 核心修复】解锁瞬间重校 IMU 零偏（陀螺 + 加速度计一起）
     // --------------------------------------------------------------------
-    // 为什么要重做（2026-12-05 WiFi 遥测实证，takeoff_log2）：
-    //   开机时 setup() 调过一次 calibrateGyro(500,2)，但那一刻飞机常被拿在
-    //   手里、放在斜面上或未完全静止，校出来的零偏是错的。实测证据：
-    //     - 开机静置 32 秒，yaw 从 +16.8° 自己漂到 -55.8°（约 -2.9°/s）；
-    //     - 用户手动点一次「陀螺仪校准」后，yaw 漂移立刻变成 0.00°/s。
-    //   残留的 Z 轴零偏在飞行时灌进 yaw 角速度环：玩家根本没打 yaw 杆
-    //   (yaw_rate_sp=0)，飞控却看到 s.gz_dps≈-3°/s 的"虚假转动"，于是
-    //   yaw 环持续输出纠偏力矩 → 四电机按对角两组(M0+M2 / M1+M3)交替顶满
-    //   到 1.0 → 飞机被这个错误的偏航力矩带歪 → roll 发散 → 倾斜保护上锁
-    //   → 表现为"一离地就侧翻"。日志里 A/B 对角组交替顶满、yaw 漂到 -11°
-    //   就是这条链路的直接物证。
+    // 🔴 加速度计零偏是 2026-12-05 侧翻的真正根源（takeoff_log4 实证）：
+    //   这块 MPU6050 的 roll 轴零偏 ~3.5°，飞机摆平、姿态读数却恒为
+    //   roll=+3.5°。v1.3.4 以"重力方向"为水平基准后，这个假倾角直接喂给
+    //   姿态环：解锁瞬间飞控以为飞机斜 3.5°，猛纠 → 纠过头到 -4.9° →
+    //   振荡发散 → 一离地侧翻（遥测 roll: +3.6 → -4.9 全程在案）。
+    //   v1.3.2/3 用"锁摆放姿态"回避了它（不翻但飘）；v1.3.4 换成真重力
+    //   基准又把它暴露出来（不飘但翻）——只有把零偏本身修掉，才能既不翻
+    //   也不飘。校准在 calibrateGyro() 内部顺带完成（见 hardware.ino）：
+    //   静止采集 acc 平均，bias = avg - (0,0,1g)，水平面单点法。
     //
-    // 为什么放在解锁瞬间：
-    //   和上面的水平归零同一个道理——能成功解锁的前提就是飞机放稳、油门低、
-    //   摇杆居中并保持了一段时间，此刻读到的陀螺静态值就是真实零偏，校准最准。
-    //   这样彻底不依赖开机那次校准的质量，也不依赖用户手动去点校准按钮。
+    //   v1.3.3 的陀螺重校原样保留（根治 yaw 零偏导致的对角电机交替顶满），
+    //   现在同一个阻塞(约1s)里陀螺和加速度计的零偏一起校好。
+    //
+    // 为什么校准后必须立即重对齐姿态（realignAhrsFromAccel）：
+    //   校准改变了"重力方向"的估计，姿态解算器的四元数还停在旧基准上，
+    //   若不对齐，姿态环仍按 3.5° 假倾角猛纠。重对齐后 g_roll≈0，姿态环
+    //   从真水平出发。摆放面若略斜 φ(<1°)，校准把"当前面"当作水平——
+    //   与 v1.2 手动校准同语义，解锁不猛纠；桌面平放时 φ≈0 完全无残差。
     //
     // 为什么清 PID 积分：
     //   解锁前 yaw 环可能已因残留零偏累积了积分项，校准后零偏没了但积分还在，
@@ -541,6 +603,10 @@ static void controlStep(float dt) {
     g_rc.last_ms = millis();
     // 校准阻塞会让恢复后的第一帧 dt 异常巨大，标记豁免一帧，防止误判 DT_LIMIT
     g_dt_skip_frames = 1;
+    // v1.3.5：重新读一帧干净 acc（已扣新零偏），立即把姿态解算器对齐到真重力
+    if (g_imu.read(&s)) {
+      realignAhrsFromAccel(s, nullptr, nullptr);
+    }
   }
 
   if (!g_armed) { g_led_mode = (rc.arm_request && !g_arm_inhibit) ? LED_ARMING : LED_DISARMED; sendTelemetry(dt, rc, cmd_age_ms, cfg); return; }

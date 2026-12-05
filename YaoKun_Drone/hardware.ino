@@ -705,17 +705,59 @@ bool Mpu6050::begin() {
 
 void Mpu6050::calibrateGyro(uint16_t samples, uint16_t delay_ms) {
     float sumx = 0, sumy = 0, sumz = 0;
+    // ============================================================
+    // v1.3.5 新增：同一批采样里顺带标定加速度计零偏。
+    // ------------------------------------------------------------
+    // 为什么合并进陀螺校准：
+    //   解锁瞬间（calibrateGyro 的调用时机）飞机必然静止——陀螺零偏和
+    //   加速度零偏恰好都只能在静止时标定，一次阻塞(约1s)两件事全做完，
+    //   不新增阻塞时长、不新增调用点。
+    // 标定方法（水平面单点法）：
+    //   静止时 acc 读数 = 重力在机体系投影 + 零偏。假设摆放面水平（重力
+    //   沿 +Z），则 bias_x = avg_ax, bias_y = avg_ay, bias_z = avg_az - 1g。
+    //   若摆放面本身斜 φ，重力水平分量 1g·sinφ 会混进 bias_est——校准后
+    //   "当前面"被当作水平，等价于 v1.2 手动校准的语义：解锁不猛纠、不翻；
+    //   飞行中若面不平会带一点残余漂移（φ 小于 1° 时可忽略）。桌面平放
+    //   时 φ≈0，零偏被完全消除——这正是 2026-12-05 实测要的效果。
+    // 为什么做波动校验：
+    //   若采集期间飞机被触碰/振动（std 过大），平均值不可信，此时跳过
+    //   acc 零偏更新（保留旧值），防止把坏数据写进零偏。陀螺部分保持
+    //   原行为不动（不引入行为变化）。
+    // ============================================================
+    float asumx = 0, asumy = 0, asumz = 0;          // acc 原始轴累积（g）
+    float asqsx = 0, asqsy = 0, asqsz = 0;          // acc 平方累积（算方差判静止）
+    uint16_t acc_n = 0;                             // acc 有效帧数（readRaw 失败的不计）
+    const float a_scale_cal = 8.0f / 32768.0f;      // ±8g 量程（寄存器 0x1C=0x10，与 read() 一致）
     for (uint16_t i = 0; i < samples; i++) {
         int16_t ax, ay, az, gx, gy, gz;
         if (readRaw(&ax, &ay, &az, &gx, &gy, &gz)) {
             const float scale = 2000.0f / 32768.0f;
             sumx += gx * scale; sumy += gy * scale; sumz += gz * scale;
+            // acc 累积（原始轴，未做轴映射——零偏是原始轴系的物理量）
+            float axg = ax * a_scale_cal, ayg = ay * a_scale_cal, azg = az * a_scale_cal;
+            asumx += axg; asumy += ayg; asumz += azg;
+            asqsx += axg * axg; asqsy += ayg * ayg; asqsz += azg * azg;
+            acc_n++;
         }
         delay(delay_ms);
     }
     gyro_bias_x_ = sumx / samples;
     gyro_bias_y_ = sumy / samples;
     gyro_bias_z_ = sumz / samples;
+    // ---- acc 零偏标定（含有效帧数与静止波动双校验）----
+    const float kAccStdTolG = 0.05f;   // 静止判据：单轴标准差 <0.05g（桌面静置实测 <0.01g，手抖/触碰会远超）
+    if (acc_n >= samples * 3 / 4) {    // 至少 75% 帧读取成功，否则认为 I2C 异常，不更新
+        float mx = asumx / acc_n, my = asumy / acc_n, mz = asumz / acc_n;
+        float vx = asqsx / acc_n - mx * mx;   // 方差 = E[x²]-E[x]²；float 误差可能出小负数，clamp 处理
+        float vy = asqsy / acc_n - my * my;
+        float vz = asqsz / acc_n - mz * mz;
+        if (vx < 0) vx = 0; if (vy < 0) vy = 0; if (vz < 0) vz = 0;
+        if (sqrtf(vx) < kAccStdTolG && sqrtf(vy) < kAccStdTolG && sqrtf(vz) < kAccStdTolG) {
+            acc_bias_x_ = mx;
+            acc_bias_y_ = my;
+            acc_bias_z_ = mz - 1.0f;   // 水平面假设：静止水平时 az 应为 +1g
+        }
+    }
 }
 
 // ============================================================
@@ -768,7 +810,13 @@ bool Mpu6050::read(ImuSample *out) {
     if (!readRaw(&ax, &ay, &az, &gx, &gy, &gz)) return false;
     const float a_scale = 8.0f / 32768.0f;
     const float g_scale = 2000.0f / 32768.0f;
-    float ax_g = ax * a_scale, ay_g = ay * a_scale, az_g = az * a_scale;
+    // v1.3.5：加速度计在【原始轴系】扣除零偏——零偏是传感器的物理特性，
+    //   属于原始机体系，必须在下面的 swap/flip 轴映射之前扣，轴映射后
+    //   零偏会跟着矢量变换自然转到解算坐标系，语义才正确。
+    //   （陀螺零偏同样在原始轴扣，此处 acc 与之保持一致。）
+    float ax_g = ax * a_scale - acc_bias_x_;
+    float ay_g = ay * a_scale - acc_bias_y_;
+    float az_g = az * a_scale - acc_bias_z_;
     float gx_dps = gx * g_scale - gyro_bias_x_;
     float gy_dps = gy * g_scale - gyro_bias_y_;
     float gz_dps = gz * g_scale - gyro_bias_z_;
@@ -843,17 +891,44 @@ bool Mpu6500::begin() {
 
 void Mpu6500::calibrateGyro(uint16_t samples, uint16_t delay_ms) {
     float sumx = 0, sumy = 0, sumz = 0;
+    // ============================================================
+    // v1.3.5 新增：与 Mpu6050::calibrateGyro 完全相同的 acc 零偏标定
+    //   （合并进陀螺校准一次阻塞完成；水平面单点法；静止波动校验）。
+    //   两个驱动保持行为一致，火龙果板（6500 SPI）同样根治侧翻/漂移。
+    //   详细设计说明见 Mpu6050::calibrateGyro 注释，此处不重复。
+    // ============================================================
+    float asumx = 0, asumy = 0, asumz = 0;
+    float asqsx = 0, asqsy = 0, asqsz = 0;
+    uint16_t acc_n = 0;
+    const float a_scale_cal = 8.0f / 32768.0f;   // ±8g 量程，与 read() 一致
     for (uint16_t i = 0; i < samples; i++) {
         int16_t ax, ay, az, gx, gy, gz;
         if (readRaw(&ax, &ay, &az, &gx, &gy, &gz)) {
             const float scale = 2000.0f / 32768.0f;
             sumx += gx * scale; sumy += gy * scale; sumz += gz * scale;
+            float axg = ax * a_scale_cal, ayg = ay * a_scale_cal, azg = az * a_scale_cal;
+            asumx += axg; asumy += ayg; asumz += azg;
+            asqsx += axg * axg; asqsy += ayg * ayg; asqsz += azg * azg;
+            acc_n++;
         }
         delay(delay_ms);
     }
     gyro_bias_x_ = sumx / samples;
     gyro_bias_y_ = sumy / samples;
     gyro_bias_z_ = sumz / samples;
+    const float kAccStdTolG = 0.05f;             // 与 6050 相同的静止判据
+    if (acc_n >= samples * 3 / 4) {
+        float mx = asumx / acc_n, my = asumy / acc_n, mz = asumz / acc_n;
+        float vx = asqsx / acc_n - mx * mx;
+        float vy = asqsy / acc_n - my * my;
+        float vz = asqsz / acc_n - mz * mz;
+        if (vx < 0) vx = 0; if (vy < 0) vy = 0; if (vz < 0) vz = 0;
+        if (sqrtf(vx) < kAccStdTolG && sqrtf(vy) < kAccStdTolG && sqrtf(vz) < kAccStdTolG) {
+            acc_bias_x_ = mx;
+            acc_bias_y_ = my;
+            acc_bias_z_ = mz - 1.0f;
+        }
+    }
 }
 
 bool Mpu6500::read(ImuSample *out) {
@@ -861,7 +936,10 @@ bool Mpu6500::read(ImuSample *out) {
     if (!readRaw(&ax, &ay, &az, &gx, &gy, &gz)) return false;
     const float a_scale = 8.0f / 32768.0f;
     const float g_scale = 2000.0f / 32768.0f;
-    float ax_g = ax * a_scale, ay_g = ay * a_scale, az_g = az * a_scale;
+    // v1.3.5：acc 在原始轴系扣零偏（与 Mpu6050::read 同理，轴映射前扣）
+    float ax_g = ax * a_scale - acc_bias_x_;
+    float ay_g = ay * a_scale - acc_bias_y_;
+    float az_g = az * a_scale - acc_bias_z_;
     float gx_dps = gx * g_scale - gyro_bias_x_;
     float gy_dps = gy * g_scale - gyro_bias_y_;
     float gz_dps = gz * g_scale - gyro_bias_z_;
