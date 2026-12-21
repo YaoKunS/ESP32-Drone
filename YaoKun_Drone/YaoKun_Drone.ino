@@ -80,6 +80,60 @@ static uint32_t g_stationary_start_ms = 0;     // 静止开始时间（用于自
 // 用这个计数豁免校准后的头两帧：这两帧不跑控制、只发遥测，等 dt 恢复正常再继续。
 static uint8_t g_dt_skip_frames = 0;
 
+// ============================================================================
+// 【v1.3.6 新增】摇杆中心偏置（自动回中校准）+ 中心死区
+// ----------------------------------------------------------------------------
+// 踩坑实录（2026-12-05 v1.3.5 试飞遥测实锤）：
+//   遥控输入走网页虚拟摇杆（WebSocket "C" 命令直写 setRcCommand），全链路对
+//   roll/pitch/yaw 没有任何中心处理——摇杆中心漂多少就原样进姿态环。
+//   试飞数据反解：贴地推油阶段（机体被地面压住、yaw 纹丝不动）yaw 扭矩却恒为
+//   +0.108，四电机推力严重不均（m1/m3 持续 0.3~0.38、m0/m2 长期为 0）。按
+//   max_yaw_rate=180dps、yaw Kp=0.03、torque_scale 反推，摇杆 yaw 通道偏了
+//   约 5%~9%。推力接近重力的瞬间地面约束消失，这份持续差动立刻把机体掀翻
+//   （roll 率瞬间 -38.9dps）+ 甩出 yaw 打转 —— 即"一起飞就侧翻"。
+//   它同时解释了 v1.3.3 的"前飘/右下飘"：同一根源（摇杆中心偏移），贴地时
+//   表现为飘，离地时表现为翻。
+// 修法（与 acc 零偏校准同一哲学）：
+//   解锁瞬间是唯一能保证"杆已回中、机已放稳"的可靠时机（解锁前置条件强制
+//   油门 ≤ kArmThrottleMax），此刻采样 roll/pitch/yaw 三轴值作为中心偏置，
+//   之后每帧减掉偏置再过死区。死区 0.04 抹掉 ±4% 以内的残余抖动，死区外
+//   线性重展（/(1-d)）保证满杆行程不缩水、手感无突变。
+// 安全护栏：
+//   采样时若某轴 |值| ≥ 0.30（用户可能正按着杆/摇杆硬件故障），该轴跳过采样
+//   保留上一次偏置，避免把"按杆"误当"中心"。
+// ============================================================================
+static float g_rc_bias_roll = 0.0f;    // roll 轴解锁时采样到的中心偏置
+static float g_rc_bias_pitch = 0.0f;   // pitch 轴同上
+static float g_rc_bias_yaw = 0.0f;     // yaw 轴同上
+// 摇杆中心死区：|v-bias| 小于此值视为 0。取 0.04（4% 行程）：实测偏置可达 9%，
+// 死区只兜残余抖动，主要靠偏置扣除；取太大手感会"钝"。
+static const float kRcCenterDeadband = 0.04f;
+// 解锁采样偏置的合法性门槛：|轴值| 低于它才相信"此刻杆在中心"。
+// 0.30 = 30% 行程，正常回中遥杆的硬件漂移远小于此，按杆必超。
+static const float kRcCenterSampleMax = 0.30f;
+
+/**
+ * @brief 摇杆单轴中心修正：扣除解锁时采样的偏置，再过中心死区
+ *
+ * @param v     本帧原始摇杆值（-1.0 ~ +1.0）
+ * @param bias  解锁瞬间采样的该轴中心偏置
+ * @return float 修正后的摇杆值（-1.0 ~ +1.0）
+ *
+ * 死区采用"线性重展"而不是简单清零：|v'|>d 时输出 sign(v')*(|v'|-d)/(1-d)，
+ * 这样死区边缘输出连续（不会跳变）、满杆时仍到 ±1.0（行程不缩水）。
+ * 若直接 sign(v')*(|v'|-d)，死区边缘会从 0 突跳，手感发"涩"且小杆量放大噪声。
+ */
+static float applyRcCenterTrim(float v, float bias) {
+  float x = v - bias;                                   // 扣除解锁时采样的中心偏置
+  if (x > kRcCenterDeadband) {                          // 正向超出死区
+    return (x - kRcCenterDeadband) / (1.0f - kRcCenterDeadband);
+  }
+  if (x < -kRcCenterDeadband) {                         // 反向超出死区
+    return (x + kRcCenterDeadband) / (1.0f - kRcCenterDeadband);
+  }
+  return 0.0f;                                          // 死区内：视为回中
+}
+
 float g_roll_deg = 0.0f, g_pitch_deg = 0.0f, g_yaw_deg = 0.0f;  // 当前姿态（度）
 static bool g_comp_init = false;       // 互补滤波是否已初始化
 static float g_comp_roll_deg=0, g_comp_pitch_deg=0, g_comp_yaw_deg=0; // 互补滤波姿态
@@ -607,6 +661,20 @@ static void controlStep(float dt) {
     if (g_imu.read(&s)) {
       realignAhrsFromAccel(s, nullptr, nullptr);
     }
+    // ====================================================================
+    // 【v1.3.6 核心修复②】解锁瞬间采样摇杆中心偏置（自动回中校准）
+    // --------------------------------------------------------------------
+    // 网页虚拟摇杆的中心会漂移（实测 yaw 偏 5%~9%），这份偏置进姿态环就是
+    // 常驻差动指令：贴地时电机推力不均，离地瞬间直接掀翻机体（v1.3.5 试飞
+    // 遥测实锤，见全局变量处的完整踩坑记录）。
+    // 解锁前置条件强制油门 ≤ kArmThrottleMax，飞手此时必然松杆回中——
+    // 与 acc 零偏校准同一哲学：解锁时机 = 全系统最可靠的"零输入"时刻。
+    // 护栏：某轴 |值| ≥ 0.30 说明飞手正按着杆（或摇杆硬件故障），该轴跳过，
+    // 保留上一次的偏置，绝不把"按杆"误当"中心"。
+    // ====================================================================
+    if (fabsf(rc.roll) < kRcCenterSampleMax)  g_rc_bias_roll  = rc.roll;
+    if (fabsf(rc.pitch) < kRcCenterSampleMax) g_rc_bias_pitch = rc.pitch;
+    if (fabsf(rc.yaw) < kRcCenterSampleMax)   g_rc_bias_yaw   = rc.yaw;
   }
 
   if (!g_armed) { g_led_mode = (rc.arm_request && !g_arm_inhibit) ? LED_ARMING : LED_DISARMED; sendTelemetry(dt, rc, cmd_age_ms, cfg); return; }
@@ -628,9 +696,13 @@ static void controlStep(float dt) {
   }
 
   // 计算控制量
-  const float roll_sp_deg = rc.roll * cfg.max_angle_deg;
-  const float pitch_sp_deg = rc.pitch * cfg.max_angle_deg;
-  const float yaw_rate_sp_dps = rc.yaw * cfg.max_yaw_rate_dps;
+  // 【v1.3.6】三轴先过摇杆中心修正（扣解锁采样偏置 + 死区），再乘满量程：
+  //   虚拟摇杆中心漂移若不修，会变成常驻姿态/偏航指令 —— 贴地时电机推力
+  //   严重不均，离地瞬间掀翻机体（v1.3.5 试飞遥测实锤的侧翻根源②）。
+  //   油门不修：油门是单向行程，没有"中心"概念，且解锁停在低油门。
+  const float roll_sp_deg  = applyRcCenterTrim(rc.roll,  g_rc_bias_roll)  * cfg.max_angle_deg;
+  const float pitch_sp_deg = applyRcCenterTrim(rc.pitch, g_rc_bias_pitch) * cfg.max_angle_deg;
+  const float yaw_rate_sp_dps = applyRcCenterTrim(rc.yaw, g_rc_bias_yaw)  * cfg.max_yaw_rate_dps;
 
   // 角度环（外环）输出期望角速度
   const float roll_rate_sp_dps = g_roll_angle_pid.update(roll_sp_deg - g_roll_deg, dt);
@@ -664,7 +736,76 @@ static void controlStep(float dt) {
   float m2 = throttle - roll_torque - pitch_torque - yaw_t;   // 右后
   float m3 = throttle + roll_torque - pitch_torque + yaw_t;   // 左后
 
-  // 限幅并输出
+  // ========================================================================
+  // 【v1.3.7 核心修复①】混控差动压缩（替代旧的逐电机 clamp）
+  // ------------------------------------------------------------------------
+  // 旧写法是 mN = clampf(mN, 0, 1) 逐个削顶，实测代价极大（2026-12-05 逐帧
+  // 遥测：1880 个解锁帧里 1777 帧有电机被压到 0）：
+  //   ① 四电机指令的算术平均恰好等于油门（差动项 roll/pitch/yaw 各自正负抵消），
+  //      单边削顶会把这个平均值**拉低** —— 飞手推 0.37 实际只得到 0.30 的推力，
+  //      于是"推不上去、越推越贴地、姿态环越要差动、削得越狠"的死循环；
+  //   ② 差动被单边削掉后，等效控制增益塌陷且非线性，姿态环在低油门段变成
+  //      bang-bang（遥测里四个电机在 0 和 1 之间来回蹦），这就是"起飞后机体
+  //      自己越摆越大"的来源；
+  //   ③ 削顶不对称还会甩出**净偏航力矩**（对角两个电机一个被削到 0、另一个
+  //      没被削），yaw 环被迫用差动去补，实测出现过机体打转 110° 的甩尾。
+  // 新做法：以油门为轴心、按比例压缩差动幅值，使其刚好装进 [0,1]：
+  //   - 不单边削顶（保住差动的方向与两两比例，姿态环极性/相位不变）；
+  //   - 基本不抬高总推力（轴心≈油门，最多上抬 0.10 换低油门段姿态权限，
+  //     见下面 kMixerUpShift 的取舍说明），避免"混控自己加油门"让飞机窜起来；
+  //   - 代价是低油门时可用差动幅值物理受限（油门 0.3 时最多 ±0.3），
+  //     这是电机转速下限决定的客观限制，比"削一半"好得多。
+  // ========================================================================
+  {
+    // 求四电机指令的极值（手工比较，避免引入额外函数/宏依赖）
+    float mn = m0, mx = m0;
+    if (m1 < mn) mn = m1;  if (m1 > mx) mx = m1;
+    if (m2 < mn) mn = m2;  if (m2 > mx) mx = m2;
+    if (m3 < mn) mn = m3;  if (m3 > mx) mx = m3;
+
+    // 轴心 = 油门（数学上等于 (m0+m1+m2+m3)/4，见上面推导）。
+    // 允许把轴心往上抬一点点（最多 kMixerUpShift），用来换低油门段的部分姿态权限：
+    //   纯"零抬升"在油门 5%~15% 时可用差动只剩 ±(油门)，一推杆就翻，等于逼飞手
+    //   瞬间把油门拉起来；纯"抬满"（Betaflight airmode 那种）又会在低油门时把
+    //   平均推力从 0.15 直接抬到 0.5，新手会看到飞机"自己窜起来"。
+    //   折中：只抬 kMixerUpShift，抬升带来的推力变化 ≤10%，可控；
+    //   剩下仍越界的那部分再等比压缩。
+    const float kMixerUpShift = 0.10f;
+    float up_shift = 0.0f;
+    if (mn < 0.0f) {
+      up_shift = -mn;
+      if (up_shift > kMixerUpShift) up_shift = kMixerUpShift;
+    }
+    // 【v1.3.8 修正】上抬量必须真的加到四个电机指令上，不能只拿去算 center。
+    // 踩坑经过：初版只把 up_shift 用在 center 上，一旦"需要上抬、但总跨度又没超过
+    //   max_span"（低油门小差动的常见小信号帧），代码走不进压缩分支，mn 仍是负数，
+    //   最后被那句兜底 clampf 单边削到 0 —— 又回到"对角不对称削顶甩净偏航力矩"
+    //   的老毛病（本文件上面第③条）。现在先整体上抬、同步抬高 mn/mx，再判断压缩，
+    //   这样只要 up_shift 够（未触 kMixerUpShift 上限），mn 必然 ≥ 0，不再有任何削顶。
+    if (up_shift > 0.0f) {
+      m0 += up_shift; m1 += up_shift; m2 += up_shift; m3 += up_shift;
+      mn += up_shift; mx += up_shift;
+    }
+    float center = throttle + up_shift;
+    if (center > 1.0f) center = 1.0f;
+    // 以 center 为轴心、上下都不越界所能容纳的**最大总跨度**：
+    //   上边界到 1 的余量 (1-center) 与下边界到 0 的余量 center 取小者，再乘 2。
+    float max_span = 2.0f * ((center < (1.0f - center)) ? center : (1.0f - center));
+    if (max_span < 0.0f) max_span = 0.0f;
+
+    const float span = mx - mn;                 // 本帧实际需要的差动总跨度
+    if (span > max_span && span > 1e-6f) {
+      // 差动幅值超出可用行程：围绕油门轴心等比压缩（保持符号与相对比例）
+      const float k = max_span / span;
+      m0 = center + (m0 - center) * k;
+      m1 = center + (m1 - center) * k;
+      m2 = center + (m2 - center) * k;
+      m3 = center + (m3 - center) * k;
+    }
+  }
+
+  // 最后仍做一次 clamp：上面已保证不越界，这里只兜浮点误差与极端参数
+  // （例如 torque_scale 被调大到 >1 的病态配置）的底，绝不该再削掉有意义的差动。
   m0 = clampf(m0,0,1); m1 = clampf(m1,0,1); m2 = clampf(m2,0,1); m3 = clampf(m3,0,1);
   motorsWriteAll(m0,m1,m2,m3);
 

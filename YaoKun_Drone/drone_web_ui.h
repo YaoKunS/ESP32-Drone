@@ -30,7 +30,7 @@ static const char kIndexHtml[] PROGMEM = R"HTML(
   <meta charset="utf-8">
   <meta name="viewport"
         content="width=device-width,initial-scale=1,viewport-fit=cover,user-scalable=no">
-  <title>耀坤无人机Web遥控</title>
+  <title>耀坤飞控Web遥控</title>
   <style>
     :root{
       --gap: 8px;
