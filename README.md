@@ -585,7 +585,7 @@ C,throttle,roll,pitch,yaw,arm_request
 | ------------------------------------ | ------------------------------------ | --------------- |
 | `PCB_YaoKun_LCKFB_ESP32S3`<br />★ 默认 | Yaokun K1.0 立创 ESP32-S3 R8N8 全功能板    | 16 / 6 / 5 / 15 |
 | `PCB_HLG_V2`（v1.3 新增）                | 微辣火龙果 2.0（ESP32 经典片 DevKit V1 / 4MB） | 32 / 33 / 27 / 26 |
-| `PCB_YaoKun_S3mini`                  | YaoKun S1.0C　ESP32-S3 Supermini（已开源） | 8 / 4 / 3 / 9   |
+| `PCB_YaoKun_S3mini`                  | YaoKun S3mini_1.0C　ESP32-S3 Supermini（已开源） | 8 / 4 / 3 / 9   |
 | `PCB_YaoKun_S3mini_B`                | YaoKun S1.0B　内部测试版                   | 10 / 4 / 3 / 11 |
 | `PCB_YaoKun_S3mini_A`                | YaoKun S1.0A　内部测试第 1 版               | 8 / 4 / 1 / 9   |
 | `PCB_YaoKun_ESP32Dev`                | 规划中：YaoKun D1.0　适配 30P ESP32 开发板     |                 |

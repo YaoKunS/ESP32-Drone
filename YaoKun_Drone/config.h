@@ -86,7 +86,7 @@
                                                                    //   · 注：storage.ino 里的 tune_v=140 是【调参 schema 版本号】，
                                                                    //     与固件版本号无关，取 140 只为大于旧板 NVS 可能存的所有值，
                                                                    //     保证闸门一次性生效；不要把它当成"v1.4.0"的残留而改动。
-                                                                   // v1.3.9（2026-12-21）：🔴 用户实测 S1.0C PCB 核对——S3mini 版
+                                                                   // v1.3.9（2026-12-21）：🔴 用户实测 S3mini_1.0C PCB 核对——S3mini 版
                                                                    //   M2 右后电机从 GPIO3 改为 GPIO2、电池 ADC 从 GPIO2 改为 GPIO3
                                                                    //   （两脚原先写反）。三版（S3/S3mini/HLG2）同一次发版共用本版本号，
                                                                    //   开机横幅 Board 字段区分具体板型。纯引脚纠错，不涉及大版本。
@@ -175,7 +175,7 @@
 //   PCB_YaoKun_LCKFB_ESP32S3 - 主力全功能版本！对应Yaokun_K1.0版PCB，使用立创ESP32-S3 R8N8开发板，预留插座，可直插VL53L1x激光、PMW3901光流
 //   PCB_YaoKun_S3mini_A   - 仅用于内部测试第1版,YaoKun_S1.0A使用ESP32-S3 Supermini开发板,马达引脚为4、1、9、8，预留VL53L1x激光,因引脚紧张，无光流插座
 //   PCB_YaoKun_S3mini_B   - 仅用于内部测试第2版,YaoKun_S1.0B使用ESP32-S3 Supermini开发板,马达引脚为4、3、11、10，预留VL53L1x激光,因引脚紧张，无光流插座
-//   PCB_YaoKun_S3mini   - 已开源，对应YaoKun_S1.0C版PCB，使用ESP32-S3 Supermini开发板,马达引脚为4、2、9、8，预留VL53L1x激光,因引脚紧张，无光流插座
+//   PCB_YaoKun_S3mini   - 已开源，对应YaoKun_S3mini_1.0C版PCB，使用ESP32-S3 Supermini开发板,马达引脚为4、2、9、8，预留VL53L1x激光,因引脚紧张，无光流插座
 //                         🔴 2026-12-21 用户实测 PCB 核对修正：M2 右后=GPIO2、电池 ADC=GPIO3
 //                         （此前误写为 M2=GPIO3、ADC=GPIO2，两脚反了；A/B 版不受影响）
 //   PCB_YaoKun_ESP32Dev  -即将发布YaoKun_D1.0版PCB，全功能版！适配30P的ESP32开发板(LCEDA器件名为ESP32 DEVKIT V1），预留VL53L1x激光、PMW3901光流插座
@@ -287,7 +287,7 @@
     #define kSbusPin 1    // GPIO1
 
 // ---------- PCB_YaoKun_S3mini 配置 ----------
-// 适配 ESP32-S3 Supermini (S1.0C版PCB，马达引脚为4、2、9、8)，引脚紧张，无光流插座
+// 适配 ESP32-S3 Supermini (S3mini_1.0C版PCB，马达引脚为4、2、9、8)，引脚紧张，无光流插座
 // 🔴 2026-12-21 用户实测 PCB 核对修正：电池 ADC=GPIO3、M2 右后 RR=GPIO2（旧值 2/3 互换写反）
 #elif defined(PCB_YaoKun_S3mini)
     
@@ -547,7 +547,7 @@
 #elif defined(PCB_YaoKun_LCKFB_ESP32S3)
     #define FK_ID_BOARD "Board   : YaoKun S3 (LCKFB R8N8)"
 #elif defined(PCB_YaoKun_S3mini)
-    #define FK_ID_BOARD "Board   : YaoKun S1.0C (S3 Supermini)"
+    #define FK_ID_BOARD "Board   : YaoKun S3mini_1.0C (S3 Supermini)"
 #elif defined(PCB_YaoKun_S3mini_B)
     #define FK_ID_BOARD "Board   : YaoKun S1.0B (S3 Supermini)"
 #elif defined(PCB_YaoKun_S3mini_A)

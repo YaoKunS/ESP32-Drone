@@ -585,7 +585,7 @@ All board differences live in the conditional compilation in `config.h`; switchi
 |---|---|---|
 | `PCB_YaoKun_LCKFB_ESP32S3`<br>★ default | YaoKun K1.0, LCKFB ESP32-S3 R8N8 full-function board | 16 / 6 / 5 / 15 |
 | `PCB_HLG_V2` (new in v1.3) | MildlySpicyDragon 2.0 (classic ESP32 DevKit V1, 4 MB) | 32 / 33 / 27 / 26 |
-| `PCB_YaoKun_S3mini` | YaoKun S1.0C, ESP32-S3 Supermini (open-sourced) | 8 / 4 / 3 / 9 |
+| `PCB_YaoKun_S3mini` | YaoKun S3mini_1.0C, ESP32-S3 Supermini (open-sourced) | 8 / 4 / 3 / 9 |
 | `PCB_YaoKun_S3mini_B` | YaoKun S1.0B, internal test build | 10 / 4 / 3 / 11 |
 | `PCB_YaoKun_S3mini_A` | YaoKun S1.0A, first internal test build | 8 / 4 / 1 / 9 |
 | `PCB_YaoKun_ESP32Dev` | Planned: YaoKun D1.0, for 30-pin ESP32 dev boards |  |
