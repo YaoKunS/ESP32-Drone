@@ -585,11 +585,13 @@ C,throttle,roll,pitch,yaw,arm_request
 | ------------------------------------ | ------------------------------------ | --------------- |
 | `PCB_YaoKun_LCKFB_ESP32S3`<br />★ 默认 | Yaokun K1.0 立创 ESP32-S3 R8N8 全功能板    | 16 / 6 / 5 / 15 |
 | `PCB_HLG_V2`（v1.3 新增）                | 微辣火龙果 2.0（ESP32 经典片 DevKit V1 / 4MB） | 32 / 33 / 27 / 26 |
-| `PCB_YaoKun_S3mini`                  | YaoKun S3mini_1.0C　ESP32-S3 Supermini（已开源） | 8 / 4 / 3 / 9   |
+| `PCB_YaoKun_S3mini`                  | YaoKun S3mini_1.0C　ESP32-S3 Supermini（已开源） | 8 / 4 / 2 / 9   |
 | `PCB_YaoKun_S3mini_B`                | YaoKun S1.0B　内部测试版                   | 10 / 4 / 3 / 11 |
 | `PCB_YaoKun_S3mini_A`                | YaoKun S1.0A　内部测试第 1 版               | 8 / 4 / 1 / 9   |
 | `PCB_YaoKun_ESP32Dev`                | 规划中：YaoKun D1.0　适配 30P ESP32 开发板     |                 |
 
+> 🔴 **v1.3.9 实测修正（S3mini_1.0C）**：M2 右后电机 = GPIO2（旧值 GPIO3）、电池电压 ADC = **GPIO3 / ADC1_CH3**（旧值 GPIO2），两脚此前写反；I2C SDA=GPIO6 / SCL=GPIO7。上表已按此更新。
+>
 > ⚠️ **S3mini 系列引脚紧张**，实际 PCB 上红绿 LED 可能并未焊接（引脚号仍定义着，只是接了 LED 灯珠不亮）。另外 S1.0A/B 是内部测试版本，引脚对应实物，不建议直接照抄到自己的板子上。
 >
 > 🔴 **同时定义两个板型会直接 `#error` 中止编译**（如 `PCB_HLG_V2` 与 `PCB_YaoKun_*` 并存）。这是有意的：电机引脚没有身份标识，程序无法自己认出插的是哪块板，一旦"以为编的 A、实际编成 B"，上电就会四轴乱序起转。

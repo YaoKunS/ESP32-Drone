@@ -18,7 +18,7 @@
 
   <rect x="228" y="72" width="184" height="32" rx="6" fill="#ffffff" stroke="#a78bfa" stroke-width="1.2"/>
   <text x="320" y="86" font-size="10" fill="#6d28d9" text-anchor="middle">PCB_YaoKun_S3mini</text>
-  <text x="320" y="99" font-size="9.5" fill="#7c3aed" text-anchor="middle">S3mini_1.0C　S3 Supermini　马达 4/3/9/8</text>
+  <text x="320" y="99" font-size="9.5" fill="#7c3aed" text-anchor="middle">S3mini_1.0C　S3 Supermini　马达 8/4/2/9</text>
 
   <rect x="420" y="72" width="184" height="32" rx="6" fill="#ffffff" stroke="#a78bfa" stroke-width="1.2"/>
   <text x="512" y="86" font-size="10" fill="#6d28d9" text-anchor="middle">PCB_YaoKun_S3mini_B</text>
