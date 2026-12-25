@@ -1,6 +1,6 @@
 # 耀坤 S3mini（S1.0C）自研飞控 v1.3.9 —— 指纹与烧录说明
 
-> 固件：**YaoKunS_耀坤S3mini_S1.0C自研飞控_v1.3.9_耀坤智联_20261221_merged.bin**（1,190,768 字节，单文件从 `0x0` 刷完）
+> 固件：**YaoKunS_耀坤S3mini自研飞控_v1.3.9_耀坤智联_20261221_merged.bin**（1,190,768 字节，单文件从 `0x0` 刷完）
 > 版本：**v1.3.9**　编译：**Dec 22 2026 00:34:23**（修正编译参数重编并脱敏）
 > SHA-256（merged）：`1d4e9f3dacc1a5dc9ae2b0c9f6a1e579f9788f589ad26e32986374890db5fd05`
 > SHA-256（app 分片）：`982e771921d49d9be55c72e2426751b0d5ec49d7e83cc4954f18d12bb6eb7dcd`
@@ -45,8 +45,8 @@ IDENTITY 横幅正常、MPU6050 识别成功、`AP IP: 192.168.4.1` 热点正常
 
 | 文件 | 用途 |
 | --- | --- |
-| `YaoKunS_耀坤S3mini_S1.0C自研飞控_v1.3.9_耀坤智联_20261221_merged.bin` | **单文件整片固件**，地址 `0x0`，适合新板 / 想重置 |
-| `YaoKunS_耀坤S3mini_S1.0C自研飞控_v1.3.9_耀坤智联_20261221_app_0x10000.bin` | 仅应用分片，地址 `0x10000`，**NVS 参数（标定/PID/热点名）全保留**，日常升级用 |
+| `YaoKunS_耀坤S3mini自研飞控_v1.3.9_耀坤智联_20261221_merged.bin` | **单文件整片固件**，地址 `0x0`，适合新板 / 想重置 |
+| `YaoKunS_耀坤S3mini自研飞控_v1.3.9_耀坤智联_20261221_app_0x10000.bin` | 仅应用分片，地址 `0x10000`，**NVS 参数（标定/PID/热点名）全保留**，日常升级用 |
 
 ## 四、怎么烧
 
@@ -55,13 +55,13 @@ IDENTITY 横幅正常、MPU6050 识别成功、`AP IP: 192.168.4.1` 热点正常
 整片（新板 / 想重置）：
 
 ```bash
-esptool.exe --chip esp32s3 --port COMx --baud 921600 write-flash 0x0 YaoKunS_耀坤S3mini_S1.0C自研飞控_v1.3.9_耀坤智联_20261221_merged.bin
+esptool.exe --chip esp32s3 --port COMx --baud 921600 write-flash 0x0 YaoKunS_耀坤S3mini自研飞控_v1.3.9_耀坤智联_20261221_merged.bin
 ```
 
 只升 app（保留 NVS，日常用）：
 
 ```bash
-esptool.exe --chip esp32s3 --port COMx --baud 921600 write-flash 0x10000 YaoKunS_耀坤S3mini_S1.0C自研飞控_v1.3.9_耀坤智联_20261221_app_0x10000.bin
+esptool.exe --chip esp32s3 --port COMx --baud 921600 write-flash 0x10000 YaoKunS_耀坤S3mini自研飞控_v1.3.9_耀坤智联_20261221_app_0x10000.bin
 ```
 
 ### 方式 B：Flash Download Tool
